@@ -16,3 +16,9 @@ jobs:
           git diff --exit-code
           node npm/bin/rpack.js --version
           cargo run --offline --manifest-path cargo/Cargo.toml -- --version
+      - name: Resolve and build a Git dependency diamond over loopback HTTPS
+        run: |
+          curl -fsSL --retry 3 https://releases.bazel.build/9.3.1/release/bazel-9.3.1-linux-x86_64 -o "$RUNNER_TEMP/bazel"
+          echo "7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c  $RUNNER_TEMP/bazel" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bazel"
+          PATH="$RUNNER_TEMP:$PATH" python3 -B tests/https_git.py --bazel

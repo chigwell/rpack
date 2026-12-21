@@ -1,6 +1,6 @@
 {
   "name": "rattlex-manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Manage Bazel dependencies for chigwell/rattlex (requires Python 3.11+)",
   "homepage": "https://rattlex.io",
   "license": "UNLICENSED",

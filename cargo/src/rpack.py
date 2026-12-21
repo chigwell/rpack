@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import tomllib
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MANIFEST = Path("rattle.toml")
 LOCK = Path("rattle.lock")
 MODULE = Path("MODULE.bazel")
@@ -68,14 +68,25 @@ def calls(text, path):
 def identity(folder):
     path = folder / MODULE
     require(path.is_file(), f"Missing {path}. Expected a Bazel module directory.")
-    declarations = list(calls(path.read_text(), path))
+    return module_identity(path.read_text(), path)
+
+
+def module_identity(text, path, dependencies=()):
+    declarations = list(calls(text, path))
     require(not any(func == "bazel_dep" and data.get("name") == "rattle"
                     for func, data in declarations),
             f"{path} references the old @rattle module. Migrate it to @rattlex first.")
-    for func, data in declarations:
-        if func == "module":
-            return name_of(data.get("name")), data.get("version", "")
-    raise ValueError(f"Missing module(name=...) in {path}")
+    declared = {d.get("name") for func, d in declarations
+                if func == "bazel_dep" and not d.get("dev_dependency")}
+    missing = set(dependencies) - declared
+    require(not missing, f"{path}: missing bazel_dep for {', '.join(sorted(missing))}. "
+            "Run rpack install in the package and commit MODULE.bazel.")
+    modules = [data for func, data in declarations if func == "module"]
+    require(len(modules) == 1, f"Expected one module(name=...) in {path}")
+    data = modules[0]
+    version = data.get("version", "")
+    require(isinstance(version, str), f"Invalid module version in {path}")
+    return name_of(data.get("name")), version
 
 
 def manifest(text):
@@ -95,34 +106,327 @@ def validate(name, spec):
             f"{name}: expected a dependency table with nonempty strings")
     if set(spec) == {"path"}:
         return
-    require(set(spec) in ({"git", "tag"}, {"git", "commit"}),
-            f"{name}: specify path or git with exactly one tag or commit")
-    require(re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_./-]+", spec["git"]),
+    require(set(spec) in ({"git", "tag"}, {"git", "commit"}, {"git", "version"}),
+            f"{name}: specify path or git with exactly one tag, commit or version")
+    require(re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_./-]+", spec["git"])
+            and not {".", ".."}.intersection(spec["git"].split("/")),
             f"{name}: use an HTTPS Git URL without credentials")
-    if "tag" in spec:
+    if "version" in spec:
+        constraints(spec["version"])
+    elif "tag" in spec:
         require(re.fullmatch("v?" + SEMVER, spec["tag"]), f"{name}: expected a tag like v1.2.3")
     else:
         require(re.fullmatch(SHA, spec["commit"]), f"{name}: expected a full Git SHA")
 
 
-def resolve_git(name, spec, previous, refresh, frozen):
-    if "commit" in spec:
-        return spec["commit"]
-    if not refresh and previous.get("source") == spec:
-        commit = previous.get("commit", "")
-        require(isinstance(commit, str) and re.fullmatch(SHA, commit), f"Invalid lock for {name}")
-        return commit
-    require(not frozen, f"Missing pin for {name}. Run rpack install.")
-    ref = "refs/tags/" + spec["tag"]
-    result = subprocess.run(
-        ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
-         "ls-remote", "--exit-code", "--tags", spec["git"], ref, ref + "^{}"],
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, timeout=45, capture_output=True, text=True)
-    require(result.returncode == 0, f"{name}: unable to resolve {ref}. Check the repository and tag.")
-    refs = {line.split()[1]: line.split()[0] for line in result.stdout.splitlines()}
-    sha = refs.get(ref + "^{}", refs.get(ref, ""))
-    require(re.fullmatch(SHA, sha), f"{name}: invalid Git response")
-    return sha
+def number(version):
+    return tuple(map(int, version.split(".")))
+
+
+def constraints(expression):
+    """Normalize one stable version requirement into intersecting comparisons."""
+    if re.fullmatch(r"[~^]" + SEMVER, expression):
+        low = number(expression[1:])
+        # Caret preserves the first nonzero component, including 0.0.x.
+        i = 1 if expression.startswith("~") else next((i for i, n in enumerate(low) if n), 2)
+        high = low[:i] + (low[i] + 1,) + (0,) * (2 - i)
+        return [(">=", low), ("<", high)]
+    result = []
+    for part in expression.split(","):
+        match = re.fullmatch(r"(>=|<=|=|>|<)?\s*(" + SEMVER + ")", part.strip())
+        require(match, "Expected X.Y.Z, ^X.Y.Z, ~X.Y.Z or comparisons such as >=1.2.0,<2.0.0")
+        result.append((match[1] or "=", number(match[2])))
+    return result
+
+
+def matches(version, tests):
+    value = number(version)
+    return all({"=": value == bound, ">": value > bound, "<": value < bound,
+                ">=": value >= bound, "<=": value <= bound}[op] for op, bound in tests)
+
+
+METADATA_LIMIT = 1024 * 1024
+
+
+def limit_git_files():
+    # The CLI is single-threaded. Bound pack and output file sizes even if
+    # the server ignores blob filters. Metadata has a smaller limit below.
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    cap = 64 * METADATA_LIMIT
+    if soft == resource.RLIM_INFINITY or soft > cap:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (cap, hard))
+
+
+def git(folder, *args, limit=8 * METADATA_LIMIT):
+    # Isolate Git from the user's config, URL rewrites, credential helpers and project hooks.
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP",
+                                     "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO") if k in os.environ}
+    env.update(HOME=folder, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ALLOW_PROTOCOL="https", GIT_TERMINAL_PROMPT="0", GIT_CEILING_DIRECTORIES=os.path.dirname(folder))
+    cmd = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "http.followRedirects=false",
+           "-c", "fetch.unpackLimit=1", *args]
+    with tempfile.TemporaryFile() as output:
+        result = subprocess.run(cmd, env=env, cwd=folder, timeout=45, stdin=subprocess.DEVNULL,
+                                stdout=output, stderr=subprocess.DEVNULL,
+                                preexec_fn=limit_git_files if os.name == "posix" else None)
+        require(result.returncode == 0,
+                f"Git {args[0]} failed. Check the public HTTPS repository, tag or commit.")
+        output.seek(0)
+        data = output.read(limit + 1)
+        require(len(data) <= limit, "Git response exceeds the size limit")
+        return data
+
+
+def remote_tags(url):
+    with tempfile.TemporaryDirectory() as folder:
+        data = git(folder, "ls-remote", "--tags", url)
+    # An annotated tag's peeled commit takes precedence over the tag object.
+    refs = {}
+    for line in data.splitlines():
+        match = re.fullmatch(rb"([a-f0-9]{40})\s+refs/tags/(v?[0-9.]+)(\^\{\})?", line)
+        if match:
+            tag = match[2].decode()
+            if re.fullmatch("v?" + SEMVER, tag) and (match[3] or tag not in refs):
+                refs[tag] = match[1].decode()
+    return refs
+
+
+def git_files(url, commit):
+    """Fetch trees and read regular metadata blobs by object id. No checkout or evaluation."""
+    with tempfile.TemporaryDirectory() as folder:
+        git(folder, "init", "-q", "--bare", "--template=")
+        git(folder, "remote", "add", "origin", url)
+        git(folder, "fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+            "--filter=blob:none", "origin", commit)
+        require(git(folder, "rev-parse", "--verify", commit + "^{commit}").strip() == commit.encode(),
+                "Expected a commit SHA, not a tag or tree object")
+        entries = git(folder, "ls-tree", commit, "--", MODULE.name, MANIFEST.name)
+        files = {}
+        for line in entries.decode("ascii").splitlines():
+            mode, kind, oid, filename = line.split()
+            require(kind == "blob" and mode in ("100644", "100755"),
+                    f"{filename} must be a regular file")
+            require(int(git(folder, "cat-file", "-s", oid)) <= METADATA_LIMIT,
+                    f"{filename} is larger than 1 MiB")
+            files[filename] = git(folder, "cat-file", "blob", oid, limit=METADATA_LIMIT)
+        return files
+
+
+def package_metadata(name, files, location, *, remote=False):
+    require(MODULE.name in files, f"{location}: missing {MODULE}")
+    module = files[MODULE.name]
+    child = manifest(files[MANIFEST.name].decode("utf-8")) if MANIFEST.name in files else {}
+    deps = child.get("dependencies", {})
+    actual, version = module_identity(module.decode("utf-8"), str(location) + "/" + MODULE.name,
+                                      deps if remote else ())
+    require(actual == name, f"{location}: expected {name}, found {actual}")
+    if child:
+        require(child["package"]["name"] == name, f"Package name mismatch in {location}")
+        require(not version or version == child["package"]["version"], f"Version mismatch in {location}")
+        version = child["package"]["version"]
+    return dict(version=version, module_sha256=hashlib.sha256(module).hexdigest(), requires=deps)
+
+
+class Conflict(ValueError):
+    """A different version might satisfy the graph. Transport and metadata errors stay fatal."""
+
+
+def git_request(requested):
+    tests, tags, commits = [], set(), set()
+    for spec in requested.values():
+        if "version" in spec:
+            tests.extend(constraints(spec["version"]))
+        elif "tag" in spec:
+            tags.add(spec["tag"])
+        else:
+            commits.add(spec["commit"])
+    return tests, tags, commits
+
+
+def accepts(item, requirements):
+    tests, tags, commits = requirements
+    return (all(item["commit"] == commit for commit in commits)
+            and tags.issubset(item["tags"])
+            and (not tests or bool(item["tags"]) and matches(item["version"], tests)))
+
+
+def validate_pin(name, item):
+    valid = (isinstance(item.get("commit"), str) and re.fullmatch(SHA, item["commit"])
+             and isinstance(item.get("module_sha256"), str)
+             and re.fullmatch("[a-f0-9]{64}", item["module_sha256"])
+             and isinstance(item.get("requires"), dict)
+             and isinstance(item.get("version"), str) and item["version"].isprintable()
+             and isinstance(item.get("tags"), list)
+             and all(isinstance(t, str) and re.fullmatch("v?" + SEMVER, t)
+                     and t.removeprefix("v") == item["version"] for t in item["tags"])
+             and item["tags"] == sorted(set(item["tags"])))
+    require(valid, f"Invalid lock for {name}. Run rpack update to refresh the lock.")
+
+
+def version_error(name, requests):
+    detail = ", ".join(f"{parent} requires {spec.get('tag') or spec.get('version') or spec.get('commit')}"
+                       for parent, spec in sorted(requests.items()))
+    return Conflict(f"No compatible revision for {name} ({detail})")
+
+
+class Resolver:
+    """Search compatible assignments while caching Git I/O across alternatives."""
+
+    def __init__(self, previous, refresh, frozen):
+        self.previous = previous
+        self.refresh = refresh
+        self.frozen = frozen
+        self.refs = {}
+        self.metadata = {}
+        self.attempts = 0
+
+    def candidates(self, name, requested):
+        source = next(iter(requested.values()))
+        if "path" in source:
+            path = Path(source["path"])
+            files = {p.name: p.read_bytes() for p in (path / MODULE, path / MANIFEST) if p.is_file()}
+            yield dict(source=source, **package_metadata(name, files, path))
+            return
+
+        url = source["git"]
+        previous = self.previous.get(name, {})
+        requirements = git_request(requested)
+        locked_choice = None
+        if not self.refresh and previous.get("source") == {"git": url}:
+            validate_pin(name, previous)
+            if accepts(previous, requirements):
+                locked_choice = previous["commit"], previous["tags"]
+                yield {key: previous[key] for key in ("source", "commit", "version", "tags",
+                                                      "module_sha256", "requires")}
+                if any("tag" in spec for spec in requested.values()):
+                    # An exact tag is immutable until an explicit update.
+                    return
+        if self.frozen:
+            return
+
+        revisions = self.revisions(url, requirements)
+        prior = previous.get("source")
+        if not self.refresh and prior in requested.values() and "tag" in prior:
+            # Upgrade a format-1 lock at its original SHA even if the tag moved.
+            commit = previous.get("commit")
+            require(isinstance(commit, str) and re.fullmatch(SHA, commit), f"Invalid lock for {name}")
+            revisions = [(commit, [prior["tag"]])]
+
+        for commit, tags in revisions:
+            if (commit, tags) == locked_choice:
+                continue
+            key = (name, url, commit)
+            if key not in self.metadata:
+                try:
+                    files = git_files(url, commit)
+                    self.metadata[key] = package_metadata(name, files, name, remote=True)
+                except ValueError as exc:
+                    raise ValueError(f"{name}@{commit}: {exc}") from exc
+            item = dict(self.metadata[key], source={"git": url}, commit=commit, tags=tags)
+            if tags:
+                version = tags[0].removeprefix("v")
+                require(not item["version"] or item["version"] == version,
+                        f"{name}: tag {tags[0]} disagrees with declared version {item['version']}")
+                item["version"] = version
+            if accepts(item, requirements):
+                yield item
+
+    def revisions(self, url, requirements):
+        tests, tags, commits = requirements
+        if len(commits) > 1:
+            return
+        if not tests and not tags:
+            # A commit pin works even when there are no tags. If a later edge adds
+            # a range, backtrack here and check the tags on the same commit.
+            yield next(iter(commits)), []
+        if url not in self.refs:
+            self.refs[url] = remote_tags(url)
+        grouped = {}
+        for tag, sha in self.refs[url].items():
+            if not commits or sha in commits:
+                version = tag.removeprefix("v")
+                grouped.setdefault(version, {}).setdefault(sha, []).append(tag)
+        for version in sorted(grouped, key=number, reverse=True):
+            if not matches(version, tests):
+                continue
+            options = grouped[version]
+            require(tags or len(options) == 1,
+                    f"Tags {version} and v{version} point to different commits. "
+                    "Choose an exact tag or commit.")
+            for sha, aliases in options.items():
+                if tags.issubset(aliases):
+                    yield sha, sorted(aliases)
+
+    def solve(self, root, edges, selected):
+        # One revision per Bazel module. Recheck earlier choices when a new
+        # incoming edge adds another constraint (including in diamonds).
+        demands = {}
+        for parent, deps in edges.items():
+            for name, spec in sorted(deps.items()):
+                demands.setdefault(name, {})[parent] = spec
+        check_cycles(root, edges)
+        for name, requests in demands.items():
+            if len({(d.get("path"), d.get("git")) for d in requests.values()}) != 1:
+                raise Conflict(f"Conflicting sources for {name} via {', '.join(requests)}")
+            if name in selected and "commit" in selected[name]:
+                if not accepts(selected[name], git_request(requests)):
+                    raise version_error(name, requests)
+
+        name = next((n for n in demands if n not in selected), None)
+        if name is None:
+            return {n: locked_item(item, demands[n]) for n, item in selected.items()}
+
+        require(len(demands) <= 256, "Resolution exceeds 256 modules")
+        last_error = None
+        for item in self.candidates(name, demands[name]):
+            self.attempts += 1
+            require(self.attempts <= 1024, "Too many version choices. Pin more dependencies.")
+            deps = normalize(item["requires"], item["source"].get("path"), name)
+            try:
+                return self.solve(root, {**edges, name: deps}, {**selected, name: item})
+            except Conflict as exc:
+                last_error = exc
+        if last_error:
+            raise last_error
+        if self.frozen:
+            raise Conflict(f"Missing or stale lock for {name}. Run rpack install.")
+        raise version_error(name, demands[name])
+
+
+def normalize(dependencies, folder, parent):
+    result = {}
+    for name, spec in dependencies.items():
+        validate(name, spec)
+        if "path" in spec:
+            require(folder is not None, f"{parent}: Git packages cannot use local paths ({name})")
+            spec = {"path": os.path.relpath((Path(folder) / spec["path"]).resolve())}
+        result[name] = spec
+    return result
+
+
+def check_cycles(root, edges):
+    seen = set()
+
+    def visit(name, stack):
+        if name in stack:
+            raise Conflict("Cycle: " + " -> ".join(stack + [name]))
+        if name not in seen:
+            seen.add(name)
+            for child in edges.get(name, {}):
+                visit(child, stack + [name])
+
+    visit(root, [])
+
+
+def locked_item(item, requests):
+    result = dict(item, dependencies=sorted(item["requires"]))
+    if "commit" in item:
+        result["requested_by"] = {parent: {k: v for k, v in spec.items() if k != "git"}
+                                  for parent, spec in requests.items()}
+    else:
+        del result["requires"]
+    return result
 
 
 def resolve(data, previous, refresh, frozen):
@@ -136,41 +440,15 @@ def resolve(data, previous, refresh, frozen):
     location = Path(tool)
     require(identity(location)[0] == "rattlex", f"Expected @rattlex in {location}")
     digest = hashlib.sha256((location / MODULE).read_bytes()).hexdigest()
-    lock = {"format": 1, "package": data["package"],
-            "toolchain": {"path": tool, "module_sha256": digest}, "packages": {}}
-    packages = lock["packages"]
-
-    def visit(folder, config, stack):
-        deps = config.get("dependencies", {})
-        for name, spec in sorted(deps.items()):
-            validate(name, spec)
-            require(name not in stack, "Cycle: " + " -> ".join(stack + [name]))
-            if "path" in spec:
-                path = (folder / spec["path"]).resolve()
-                spec = {"path": os.path.relpath(path)}
-            if name in packages:
-                require(packages[name]["source"] == spec,
-                        f"Conflicting sources for {name} via {' -> '.join(stack)}")
-                continue
-            item = packages[name] = {"source": spec, "dependencies": []}
-            if "git" in spec:
-                item["commit"] = resolve_git(name, spec, previous.get(name, {}), refresh, frozen)
-                continue
-            actual, version = identity(path)
-            require(actual == name, f"{path}: expected {name}, found {actual}")
-            item["version"] = version
-            item["module_sha256"] = hashlib.sha256((path / MODULE).read_bytes()).hexdigest()
-            if (path / MANIFEST).is_file():
-                child = manifest((path / MANIFEST).read_text())
-                require(child["package"]["name"] == name, f"Package name mismatch in {path}")
-                require(not version or version == child["package"]["version"],
-                        f"Version mismatch in {path}")
-                item["version"] = child["package"]["version"]
-                item["dependencies"] = visit(path, child, stack + [name])
-        return sorted(deps)
-
-    lock["dependencies"] = visit(Path.cwd(), data, [root])
-    return lock
+    deps = normalize(data.get("dependencies", {}), Path.cwd(), root)
+    packages = Resolver(previous, refresh, frozen).solve(root, {root: deps}, {})
+    return {
+        "format": 2 if any("commit" in item for item in packages.values()) else 1,
+        "package": data["package"],
+        "toolchain": {"path": tool, "module_sha256": digest},
+        "packages": packages,
+        "dependencies": sorted(deps),
+    }
 
 
 def render(lock):
@@ -229,11 +507,18 @@ def render(lock):
 def tree(lock):
     print(lock["package"]["name"])
     print("  rattlex @", lock["toolchain"]["path"])
+    shown = set()
+
     def walk(names, depth):
         for name in names:
             item = lock["packages"][name]
-            print("  " * depth + name, "@", item.get("commit") or item["source"]["path"])
-            walk(item["dependencies"], depth + 1)
+            target = item.get("commit") or item["source"]["path"]
+            if "commit" in item and item["version"]:
+                target = item["version"] + " " + target
+            print("  " * depth + name, "@", target)
+            if name not in shown:
+                shown.add(name)
+                walk(item["dependencies"], depth + 1)
     walk(lock["dependencies"], 1)
 
 
@@ -243,7 +528,7 @@ def edit(text, args):
     deps = data.get("dependencies", {})
     if args.command == "add":
         require(name not in deps, f"{name} already declared")
-        spec = {k: getattr(args, k) for k in ("path", "git", "tag", "commit") if getattr(args, k)}
+        spec = {k: getattr(args, k) for k in ("path", "git", "tag", "commit", "version") if getattr(args, k)}
         validate(name, spec)
         line = name + " = { " + ", ".join(f"{k} = {quoted(v)}" for k, v in spec.items()) + " }\n"
         header = re.search(r"(?m)^\[dependencies\][ \t]*(?:#.*)?$", text)
@@ -288,7 +573,8 @@ def run(args):
         text = edit(text, args)
     frozen = cmd in ("check", "tree") or getattr(args, "locked", False)
     old = json.loads(LOCK.read_text()) if LOCK.exists() else {}
-    require(isinstance(old, dict) and isinstance(old.get("packages", {}), dict)
+    require(isinstance(old, dict) and (not old or old.get("format") in (1, 2))
+            and isinstance(old.get("packages", {}), dict)
             and all(isinstance(v, dict) for v in old.get("packages", {}).values()),
             "Invalid rattle.lock")
     lock = resolve(manifest(text), old.get("packages", {}), cmd == "update", frozen)
@@ -310,7 +596,7 @@ def run(args):
     if not frozen:
         write(LOCK, json.dumps(lock, sort_keys=True, indent=2) + "\n")
     write(MODULE, module)
-    print(f"Configured @rattlex and {len(lock['packages'])} dependencies. Bazel fetches Git sources on build.")
+    print(f"Configured @rattlex and {len(lock['packages'])} dependencies. Bazel fetches the pinned sources on build.")
 
 
 def main():
@@ -327,10 +613,11 @@ def main():
     source.add_argument("--git")
     add.add_argument("--tag")
     add.add_argument("--commit")
+    add.add_argument("--version", help="stable X.Y.Z, ^X.Y.Z, ~X.Y.Z or comma-separated comparisons")
     commands.add_parser("remove", help="remove a direct dependency").add_argument("name")
     commands.add_parser("install", help="resolve and generate Bazel overrides").add_argument(
         "--locked", action="store_true", help="require an existing, current lockfile")
-    commands.add_parser("update", help="resolve every Git tag again")
+    commands.add_parser("update", help="refresh Git tags and choose the newest compatible versions")
     commands.add_parser("check", help="verify declarations offline")
     commands.add_parser("tree", help="show the locked graph")
     try:

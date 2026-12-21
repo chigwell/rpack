@@ -9,7 +9,7 @@ from unittest.mock import patch
 from rattle_pack import cli
 
 
-class Projects(unittest.TestCase):
+class ProjectCase(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tmp / "app").mkdir()
@@ -38,6 +38,8 @@ class Projects(unittest.TestCase):
                 cli.main()
         return output.getvalue()
 
+
+class Projects(ProjectCase):
     def test_install_locked_and_remove(self):
         self.call("init")
         self.call("add", "alpha", "--path", "../alpha")
@@ -81,16 +83,16 @@ class Projects(unittest.TestCase):
     def test_git_pin_refresh(self):
         self.call("init")
         tag = "refs/tags/v1.0.0"
-        with patch.object(cli.subprocess, "run") as git:
-            git.return_value.returncode = 0
-            git.return_value.stdout = "1"*40 + " " + tag + "\n" + "2"*40 + " " + tag + "^{}\n"
+        metadata = {"MODULE.bazel": b'module(name="alpha", version="1.0.0")'}
+        with patch.object(cli, "git") as git, patch.object(cli, "git_files", return_value=metadata):
+            git.return_value = ("1"*40 + " " + tag + "\n" + "2"*40 + " " + tag + "^{}\n").encode()
             self.call("add", "alpha", "--git", "https://example.org/alpha.git", "--tag", "v1.0.0")
             self.assertIn("2"*40, cli.MODULE.read_text())
             self.call("install", "--locked")
             self.call("check")
             self.call("install")
             git.assert_called_once()
-            git.return_value.stdout = "3"*40 + " " + tag
+            git.return_value = ("3"*40 + " " + tag).encode()
             self.call("update")
             self.assertIn("3"*40, cli.MODULE.read_text())
 
@@ -107,7 +109,9 @@ class Projects(unittest.TestCase):
             result = self.call("add", "alpha", "--git", url, "--tag", "v1.0.0", fails=True)
             self.assertNotIn("pass@", result)
             self.assertNotIn(url, cli.MANIFEST.read_text())
-        self.call("add", "alpha", "--git", "https://example.org/a", "--commit", "a"*40)
+        metadata = {"MODULE.bazel": b'module(name="alpha", version="1.0.0")'}
+        with patch.object(cli, "git_files", return_value=metadata):
+            self.call("add", "alpha", "--git", "https://example.org/a", "--commit", "a"*40)
         lock = json.loads(cli.LOCK.read_text())
         lock["packages"]["alpha"]["commit"] = '")\nmalicious()'
         cli.LOCK.write_text(json.dumps(lock))

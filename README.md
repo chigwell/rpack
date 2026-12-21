@@ -1,60 +1,53 @@
 # rpack
 
-A small dependency manager for Bazel projects using [chigwell/rattlex](https://github.com/chigwell/rattlex).
-Use a local Rattlex installation, local libraries and HTTPS Git repositories. No central package index is required.
+Manage local and public HTTPS Git dependencies for [Rattlex](https://github.com/chigwell/rattlex)
+projects built with Bazel. rpack reads package manifests recursively, finds one compatible
+revision per module and generates the root Bazel overrides needed to fetch the entire graph.
 
-## Install
+## Install 0.2.0
 
-Choose one distribution. The command is `rpack` in all five.
+Use Python 3.11 or later and Git. Install the tagged source release in a virtual environment.
 
-| Distribution | Install |
-| --- | --- |
-| [PyPI](https://pypi.org/project/rpack/) | `python3 -m pip install rpack` in a virtual environment |
-| [npm](https://www.npmjs.com/package/rattlex-manager) | `npm install -g rattlex-manager` |
-| [Cargo](https://crates.io/crates/rattlex-manager) | `cargo install rattlex-manager` |
-| [Homebrew](https://github.com/chigwell/homebrew-tap) | `brew install chigwell/tap/rpack` |
-| [Docker](https://hub.docker.com/r/rattlex/rpack) | `docker run --rm rattlex/rpack:0.1.0 --help` |
+```sh
+python3 -m pip install 'https://github.com/chigwell/rpack/archive/refs/tags/v0.2.0.tar.gz'
+rpack --version
+```
 
-The pip, npm and Cargo packages require Python 3.11 or later. The npm and Cargo
-launchers look for `python3` on PATH. Homebrew supplies Python. Docker includes
-Python and Git. See the [Docker mount example](https://github.com/chigwell/rpack/blob/main/PACKAGING.md)
-for working with a project directory.
+Check the installed version before using ranges. [PyPI](https://pypi.org/project/rpack/),
+[npm](https://www.npmjs.com/package/rattlex-manager), [Cargo](https://crates.io/crates/rattlex-manager),
+[Homebrew](https://github.com/chigwell/homebrew-tap) and [Docker](https://hub.docker.com/r/rattlex/rpack)
+are distributed separately and may lag behind Git tags. All distributions expose the
+`rpack` command. See [local builds](PACKAGING.md) for details.
 
-## Quick start
+## Start a project
 
-Install the [Rattlex toolchain](https://github.com/chigwell/rattlex#install-a-release) separately.
-For an app next to the default release installation, run these commands from the app root.
+To generate a working library with tests, contracts and an independent consumer,
+use the [Cookiecutter template](https://github.com/chigwell/cookiecutter-rattlex-package).
+
+For an existing project, [install the toolchain](https://github.com/chigwell/rattlex#install-a-release)
+beside the project first. Run these commands from the root of a project without a manifest.
 
 ```sh
 rpack init --name demo --toolchain ../rattlex/rattlex
 rpack install
+rpack add rattle_json --git https://github.com/chigwell/rattle-json.git --version '^0.2.0'
 rpack check
 rpack tree
 ```
 
-The path must point to the **inner** directory containing the Rattlex `MODULE.bazel`.
-For a checkout at `../rattle`, use `--toolchain ../rattle/rattlex`. A source-only
-checkout works for dependency management. Compilation requires the matching compiler,
-Bazel and a supported Linux x86-64 environment with AVX2.
+The toolchain path points at the **inner** `rattlex` folder containing `MODULE.bazel`.
+For a development checkout named `rattle`, use `../rattle/rattlex`. Dependency management
+only needs the sources. Compilation needs a matching compiler, standard library and Bazel
+on x86-64 Linux with AVX2. The examples use Rattlex v0.0.1 and Bazel 9.3.1.
 
-## Dependencies
+Add `@rattle_json//:rattle_json` to the using target's `deps` in `BUILD.bazel`.
+Follow the [library instructions](https://github.com/chigwell/rattle-json) for its runtime
+and proof requirements. rpack leaves source files, BUILD targets and existing declarations
+outside its marked block under your control.
 
-For example, to include an existing sibling Bazel library named `my_lib`, run
-`rpack add my_lib --path ../my_lib`. To pin a Git dependency by tag, run
+## Declare dependencies
 
-```sh
-rpack add bazel_skylib --git https://github.com/bazelbuild/bazel-skylib.git --tag 1.9.0
-rpack tree
-rpack install --locked
-rpack remove bazel_skylib
-```
-
-Use `--commit` with a full lowercase 40-digit SHA instead of `--tag` for an exact revision.
-The dependency name must match its Bazel module. Tags support exact X.Y.Z and vX.Y.Z.
-URLs must use HTTPS and contain no credentials. Git is needed for tag resolution.
-Review dependencies before building. Bazel can execute third-party code.
-
-The editable project manifest is `rattle.toml`. For example, a project with a local library uses
+Edit `rattle.toml` or use `rpack add`. This example expects an editable sibling named `helper`.
 
 ```toml
 [package]
@@ -65,26 +58,80 @@ version = "0.1.0"
 path = "../rattlex/rattlex"
 
 [dependencies]
-my_lib = { path = "../my_lib" }
+helper = { path = "../helper" }
+rattle_json = { git = "https://github.com/chigwell/rattle-json.git", version = "^0.2.0" }
 ```
 
-Commit `rattle.toml`, `rattle.lock` and `MODULE.bazel`. Rpack preserves the text outside
-its marked block, reuses matching explicit Rattlex settings and rejects conflicting overrides.
-Run commands from the root. Keep existing user declarations outside the managed block.
-For external projects, use `@rattlex//bazel:rules.bzl` and `@rattlex//library/std`.
+Choose exactly one selector per Git URL. Quote constraints in the shell.
 
-- `install` resolves new tags once and generates Bazel declarations. Bazel fetches Git sources at build time.
-- `install --locked` regenerates the Bazel block offline only if the lock matches the inputs.
-- `update` checks the existing tag names again. Review SHA changes before committing.
-- `tree` shows direct and transitive local manifest dependencies. The root controls the toolchain.
-- `check` validates local metadata and generated declarations offline.
-- `remove NAME` edits the single-line entries created by `add`. Edit other TOML layouts manually.
+| CLI selector | TOML key | Accepted revisions |
+| --- | --- | --- |
+| `--commit SHA` | `commit` | Full lowercase 40-digit Git commit SHA |
+| `--tag v1.2.3` | `tag` | Exact tag spelling, including the optional v |
+| `--version '1.2.3'` | `version` | Stable tag 1.2.3 or v1.2.3 |
+| `--version '^1.2.3'` | `version` | At least 1.2.3 and below 2.0.0 |
+| `--version '^0.2.3'` | `version` | At least 0.2.3 and below 0.3.0. A caret on 0.0.3 permits only 0.0.3 |
+| `--version '~1.2.3'` | `version` | At least 1.2.3 and below 1.3.0 |
+| `--version '>=1.2.0, <1.5.0'` | `version` | Both comparisons must hold. Operators are =, >, >=, < and <= |
 
-## Scope of 0.1.0
+Only stable three-part versions are supported. If `v1.2.3` and `1.2.3` point to different
+commits, select an explicit tag or commit. Use `rpack add helper --path ../helper`
+for a local library. Use `rpack remove helper` for a single-line entry generated by
+the CLI. For other TOML layouts edit the manifest and run `rpack install`.
 
-Local modules must expose a literal `module(name = ...)` declaration. Rpack checks names,
-local manifest versions, cycles and conflicting sources. Local paths remain editable.
-The JSON lock records module-file hashes and exact Git pins. It does not snapshot local
-sources or the compiler binary. Bazel handles dependencies internal to Git modules and
-maintains its separate `MODULE.bazel.lock`. Use the same relative directory layout on CI.
-Version ranges, a compiler downloader and a private registry are outside this first release.
+### How resolution works
+
+Every package needs a literal Bazel `module(name = "...")` matching the dependency name.
+The root project selects the toolchain for the entire graph. Git packages with a
+`rattle.toml` must declare their direct dependencies in `MODULE.bazel` and publish
+portable Git dependencies. A Git package cannot depend on a path on its author's machine.
+A module without `rattle.toml` is a leaf for rpack. Bazel still resolves its registry dependencies.
+
+For example, if two libraries require `shared` at `^1.0.0` and `~1.0.0`, the resolver can
+pick 1.0.2 even if 1.2.0 exists. It tries compatible pins first, then newer stable versions
+in descending order, and revisits earlier choices when later requirements disagree.
+The generated root declares only direct modules with `bazel_dep`, plus **one override per
+resolved package**. [Bazel only honors overrides from the root module](https://bazel.build/external/module#overrides).
+
+The same name must always identify the same URL or local directory. Align incompatible
+requirements in the package manifests and run `rpack install` again. Resolution fails
+before writing the project if it detects a cycle, incompatible constraints, conflicting
+sources or invalid metadata. Keep Rattlex crate target names unique across the graph.
+
+## Reproduce and update builds
+
+Commit `rattle.toml`, `rattle.lock`, `MODULE.bazel` and Bazel's own `MODULE.bazel.lock`.
+Preserve relative paths on CI. After dependency changes, build once with Bazel to
+refresh its lock and review both locks before committing.
+
+```sh
+rpack check
+rpack install --locked
+rpack tree
+bazel build --lockfile_mode=error //...
+```
+
+- `install` preserves compatible pins and resolves changed dependencies.
+- `update` checks remote tags again and searches for newer compatible versions.
+  Review changed SHAs, including moved tags. Explicit commit pins remain fixed.
+- `check`, `tree` and `install --locked` work offline. The first two require the generated
+  declarations to match. The last can restore the generated block from a current lock.
+  Bazel may still need network access to fetch sources.
+- To upgrade a 0.1.0 Git lock, run `rpack install` online once. This reads metadata at
+  existing pins and writes format 2 with the recursive graph. Local-only locks remain format 1.
+
+The lock tracks Git commits, module file hashes and dependency requests. Editable sources
+and the compiler executable are outside its scope. Run actual builds and tests, and pin
+the compiler separately. A successful dependency check gives no proof verdict.
+
+## Network and trust
+
+Use public HTTPS URLs without credentials. Git metadata reads run in a temporary bare
+repository with no checkout, interactive authentication, system configuration or global URL
+rewrites. Use canonical repository URLs. The resolver reads the manifests of transitive
+dependencies too, so only install packages from trusted sources. Bazel may run repository
+and build code. Keep build caches isolated from untrusted jobs.
+
+The resolver allows up to 256 dependency modules and 1,024 candidate selections per run.
+Each remote manifest or module file is limited to 1 MiB. Git commands have a 45-second
+timeout. Narrow very broad requirements or add exact pins if the search hits a limit.

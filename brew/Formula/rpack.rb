@@ -1,9 +1,9 @@
 class Rpack < Formula
   desc "Manage Bazel dependencies for Rattlex"
   homepage "https://rattlex.io/"
-  url "file://#{File.expand_path("../../dist/rpack-0.1.0.tar.gz", __dir__)}"
-  version "0.1.0"
-  sha256 "e8443f0d3dac2528a570386850e40d850db3c37f210ba99567d8dfea3dafbed5"
+  url "file://#{File.expand_path("../../dist/rpack-0.2.0.tar.gz", __dir__)}"
+  version "0.2.0"
+  sha256 "916cd97a0e96fd0db9db2a738cc4c8bb789856bba52ae54b68ed1c23ad9f3773"
 
   depends_on "python@3.14"
 
