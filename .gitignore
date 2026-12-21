@@ -1,0 +1,11 @@
+.venv/
+dist/
+build/
+*.egg-info/
+__pycache__/
+.env*
+.pypirc
+.npmrc
+cargo/target/
+node_modules/
+.DS_Store

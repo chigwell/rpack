@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!src/
+!src/rattle_pack/
+!src/rattle_pack/cli.py

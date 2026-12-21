@@ -1,0 +1,21 @@
+{
+  "name": "rattlex-manager",
+  "version": "0.1.0",
+  "description": "Manage Bazel dependencies for chigwell/rattlex (requires Python 3.11+)",
+  "homepage": "https://rattlex.io",
+  "license": "UNLICENSED",
+  "files": [
+    "bin"
+  ],
+  "bin": {
+    "rpack": "bin/rpack.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chigwell/rpack.git",
+    "directory": "npm"
+  },
+  "bugs": {
+    "url": "https://github.com/chigwell/rpack/issues"
+  }
+}
