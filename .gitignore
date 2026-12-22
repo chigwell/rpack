@@ -9,3 +9,4 @@ __pycache__/
 cargo/target/
 node_modules/
 .DS_Store
+npm/cargo/

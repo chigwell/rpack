@@ -4,14 +4,19 @@ Manage local and public HTTPS Git dependencies for [Rattlex](https://github.com/
 projects built with Bazel. rpack reads package manifests recursively, finds one compatible
 revision per module and generates the root Bazel overrides needed to fetch the entire graph.
 
-## Install 0.2.0
+## Install from source
 
-Use Python 3.11 or later and Git. Install the tagged source release in a virtual environment.
+rpack 0.3.0 is a standalone Rust executable. Build with a recent stable Rust
+toolchain and Cargo. Git access requires Git on PATH. No Python interpreter,
+Node runtime or Cargo installation is needed to run the resulting binary.
 
 ```sh
-python3 -m pip install 'https://github.com/chigwell/rpack/archive/refs/tags/v0.2.0.tar.gz'
+cargo install --git https://github.com/chigwell/rpack.git --locked rattlex-manager
 rpack --version
 ```
+
+The command builds the current default branch. For a reproducible build, add
+`--rev` with a reviewed commit. Existing 0.2.0 manifests and locks work unchanged.
 
 Check the installed version before using ranges. [PyPI](https://pypi.org/project/rpack/),
 [npm](https://www.npmjs.com/package/rattlex-manager), [Cargo](https://crates.io/crates/rattlex-manager),

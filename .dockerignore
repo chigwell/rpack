@@ -1,5 +1,10 @@
 *
 !Dockerfile
-!src/
-!src/rattle_pack/
-!src/rattle_pack/cli.py
+!cargo/
+!cargo/Cargo.toml
+!cargo/Cargo.lock
+!cargo/LICENSE
+!cargo/README.md
+!cargo/src/
+!cargo/src/*.rs
+cargo/target/

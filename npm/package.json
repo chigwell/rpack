@@ -1,14 +1,19 @@
 {
   "name": "rattlex-manager",
-  "version": "0.2.0",
-  "description": "Manage Bazel dependencies for chigwell/rattlex (requires Python 3.11+)",
+  "version": "0.3.0",
+  "description": "Native Rattlex dependency manager (requires Cargo during installation)",
   "homepage": "https://rattlex.io",
   "license": "UNLICENSED",
   "files": [
-    "bin"
+    "bin/rpack",
+    "cargo/Cargo.toml",
+    "cargo/Cargo.lock",
+    "cargo/LICENSE",
+    "cargo/README.md",
+    "cargo/src/*.rs"
   ],
   "bin": {
-    "rpack": "bin/rpack.js"
+    "rpack": "bin/rpack"
   },
   "repository": {
     "type": "git",
@@ -17,5 +22,8 @@
   },
   "bugs": {
     "url": "https://github.com/chigwell/rpack/issues"
+  },
+  "scripts": {
+    "install": "cargo install --path cargo --locked --root . --force"
   }
 }

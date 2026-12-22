@@ -10,13 +10,12 @@ import os
 from pathlib import Path
 import ssl
 import subprocess
-import sys
 import tempfile
 from threading import Thread
 from urllib.parse import urlsplit
 
 
-CLI = Path(__file__).resolve().parents[1] / "src/rattle_pack/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "cargo/target/debug/rpack"
 
 
 class GitHandler(BaseHTTPRequestHandler):
@@ -95,7 +94,7 @@ def exercise(root, with_bazel):
     env = dict(os.environ, GIT_SSL_CAINFO=str(cert))
 
     def rpack(*args):
-        subprocess.run([sys.executable, "-I", CLI, *args], cwd=app, env=env, check=True, timeout=60)
+        subprocess.run([CLI, *args], cwd=app, env=env, check=True, timeout=60)
 
     def locked():
         return json.loads((app / "rattle.lock").read_text())["packages"]["shared"]["commit"]

@@ -3,8 +3,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from rattle_pack import cli
-from test_cli import ProjectCase
+import os
+from test_cli import ProjectCase, MODULE, MANIFEST, LOCK
 
 
 def url(name):
@@ -18,11 +18,6 @@ def spec(name, constraint, kind="version"):
 class GitGraph(ProjectCase):
     def setUp(self):
         super().setUp()
-        self.refs = {}
-        self.files = {}
-        self.tags = self.enterContext(patch.object(cli, "remote_tags", side_effect=self.refs.__getitem__))
-        self.fetch = self.enterContext(patch.object(cli, "git_files",
-                                                    side_effect=lambda u, rev: self.files[u, rev]))
         self.call("init")
 
     def publish(self, name, version="1.0.0", deps="", tag=None):
@@ -40,7 +35,7 @@ class GitGraph(ProjectCase):
 
     @staticmethod
     def locked(name):
-        return json.loads(cli.LOCK.read_bytes())["packages"][name]
+        return json.loads(LOCK.read_bytes())["packages"][name]
 
     def test_git_diamond_and_locked_offline_replay(self):
         self.publish("left", deps=spec("common", "^1.2.0"))
@@ -51,26 +46,25 @@ class GitGraph(ProjectCase):
         self.assertEqual(self.locked("common")["version"], "1.10.0")
         self.add("right")
         self.assertEqual(self.locked("common")["commit"], older)
-        generated = cli.MODULE.read_text()
+        generated = MODULE.read_text()
         self.assertEqual(generated.count('git_override(module_name = "common"'), 1)
         self.assertNotIn('bazel_dep(name = "common"', generated)
-        self.assertEqual(json.loads(cli.LOCK.read_bytes())["format"], 2)
-        self.fetch.reset_mock()
-        self.tags.reset_mock()
-        cli.MODULE.unlink()
+        self.assertEqual(json.loads(LOCK.read_bytes())["format"], 2)
+        self.reset_log()
+        MODULE.unlink()
         self.call("install", "--locked")
-        self.assertEqual(cli.MODULE.read_text(), generated)
+        self.assertEqual(MODULE.read_text(), generated)
         self.call("check")
         self.call("install")
         self.assertIn("    common @ 1.4.1 " + older, self.call("tree"))
-        self.fetch.assert_not_called()
-        self.tags.assert_not_called()
+        self.no_git("fetch")
+        self.no_git("ls-remote")
         self.call("remove", "right")
         self.assertEqual(self.locked("common")["commit"], older)
         self.call("update")
         self.assertEqual(self.locked("common")["version"], "1.10.0")
         self.call("remove", "left")
-        self.assertEqual(json.loads(cli.LOCK.read_bytes())["packages"], {})
+        self.assertEqual(json.loads(LOCK.read_bytes())["packages"], {})
 
     def test_backtrack_parent_when_child_versions_disagree(self):
         self.publish("common")
@@ -106,7 +100,7 @@ class GitGraph(ProjectCase):
         sha = self.publish("child")
         self.publish("parent", deps=spec("child", "v1.0.0", "tag"))
         self.add("child", sha, kind="commit")
-        self.tags.assert_not_called()
+        self.no_git("ls-remote")
         self.add("parent")
         self.assertEqual(self.locked("child")["commit"], sha)
         self.call("check")
@@ -132,7 +126,7 @@ class GitGraph(ProjectCase):
         self.publish("shared")
         self.publish("shared", "2.0.0")
         self.add("alpha")
-        files = [cli.MODULE, cli.MANIFEST, cli.LOCK]
+        files = [MODULE, MANIFEST, LOCK]
         before = [p.read_bytes() for p in files]
         error = self.add("beta", fails=True)
         self.assertIn("No compatible revision for shared", error)
@@ -167,20 +161,20 @@ class GitGraph(ProjectCase):
         error = self.add("a", fails=True)
         self.assertIn("without credentials", error)
         self.assertNotIn("secret", error)
-        self.assertFalse(cli.LOCK.exists())
+        self.assertFalse(LOCK.exists())
 
     def test_legacy_install_keeps_original_tag_pin(self):
         old = self.publish("a")
         new = self.publish("a")
         requirement = {"git": url("a"), "tag": "v1.0.0"}
-        cli.MANIFEST.write_text(cli.MANIFEST.read_text() + spec("a", "v1.0.0", "tag") + "\n")
-        cli.LOCK.write_text(json.dumps({"format": 1, "packages": {
+        MANIFEST.write_text(MANIFEST.read_text() + spec("a", "v1.0.0", "tag") + "\n")
+        LOCK.write_text(json.dumps({"format": 1, "packages": {
             "a": {"source": requirement, "commit": old, "dependencies": []}
         }}))
         self.call("install", "--locked", fails=True)
-        self.fetch.assert_not_called()
+        self.no_git("fetch")
         self.call("install")
-        self.tags.assert_not_called()
+        self.no_git("ls-remote")
         self.assertEqual(self.locked("a")["commit"], old)
         self.call("update")
         self.assertEqual(self.locked("a")["commit"], new)
@@ -189,59 +183,36 @@ class GitGraph(ProjectCase):
         self.publish("a", deps=spec("b", "1.0.0"))
         self.publish("b")
         self.add("a")
-        self.tags.reset_mock()
-        self.fetch.reset_mock()
-        original = cli.MANIFEST.read_text()
-        cli.MANIFEST.write_text(original.replace("^1.0.0", "~1.0.0"))
+        self.reset_log()
+        original = MANIFEST.read_text()
+        MANIFEST.write_text(original.replace("^1.0.0", "~1.0.0"))
         self.call("check", fails=True)
-        cli.MANIFEST.write_text(original)
-        valid = cli.LOCK.read_bytes()
+        MANIFEST.write_text(original)
+        valid = LOCK.read_bytes()
         for key, value in [("tags", [5]), ("requires", {"bad": "oops"}), ("commit", "bad"),
                            ("dependencies", []), ("module_sha256", None), ("version", [])]:
             with self.subTest(key=key):
                 lock = json.loads(valid)
                 lock["packages"]["a"][key] = value
-                cli.LOCK.write_text(json.dumps(lock))
+                LOCK.write_text(json.dumps(lock))
                 self.call("install", "--locked", fails=True)
-        self.tags.assert_not_called()
-        self.fetch.assert_not_called()
+        self.no_git("ls-remote")
+        self.no_git("fetch")
 
 
-class GitMetadata(unittest.TestCase):
     def test_reject_symlinks_and_oversize_blobs(self):
-        sha = "a" * 40
-        for mode, reason in [("120000", "regular file"), ("100644", "1 MiB")]:
-            calls = [b"", b"", b"", sha.encode(),
-                     f"{mode} blob {sha}\tMODULE.bazel\n".encode(), b"1048577"]
-            with self.subTest(mode=mode), patch.object(cli, "git", side_effect=calls), \
-                    self.assertRaisesRegex(ValueError, reason):
-                cli.git_files(url("test"), sha)
+        sha = self.publish("a")
+        self.mode = "120000"
+        self.assertIn("regular file", self.add("a", fails=True))
+        self.mode = "100644"
+        self.files[url("a"), sha]["MODULE.bazel"] = b"x" * 1048577
+        self.assertIn("1 MiB", self.add("a", fails=True))
 
     def test_isolate_git_configuration_and_credentials(self):
-        with patch.dict(cli.os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_SSH_COMMAND": "ssh",
-                                        "GIT_ASKPASS": "prompt", "SOME_TOKEN": "secret"}), \
-                patch.object(cli.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            cli.remote_tags(url("a"))
-            env = run.call_args.kwargs["env"]
-            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
-            self.assertEqual(env["GIT_CONFIG_GLOBAL"], cli.os.devnull)
-            self.assertFalse(set(env) & {"GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SOME_TOKEN"})
-
-
-class Versions(unittest.TestCase):
-    def test_matching(self):
-        for expression, accepted, rejected in [
-            ("^1.2.3", "1.10.0", "2.0.0"), ("^0.2.3", "0.2.9", "0.3.0"),
-            ("^0.0.3", "0.0.3", "0.0.4"), ("^0.0.0", "0.0.0", "0.0.1"),
-            ("~1.9.0", "1.9.1", "1.10.0"), ("1.2.3", "1.2.3", "1.2.4"),
-            ("=1.2.3", "1.2.3", "1.2.2"), (">1.2.0, <= 2.0.1", "2.0.1", "1.2.0"),
-        ]:
-            with self.subTest(expression=expression):
-                self.assertTrue(cli.matches(accepted, cli.constraints(expression)))
-                self.assertFalse(cli.matches(rejected, cli.constraints(expression)))
-
-    def test_invalid_requirements(self):
-        for expr in ("", "1.0", "latest", "1.0.0-beta", ">=01.0.0", "1.*", "^1.2.3,<2.0.0"):
-            with self.subTest(expr=expr), self.assertRaises(ValueError):
-                cli.constraints(expr)
+        self.publish("a")
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_SSH_COMMAND": "ssh",
+                                    "GIT_ASKPASS": "prompt", "SOME_TOKEN": "secret"}):
+            self.add("a")
+        self.assertEqual((self.git / "env-values").read_text().splitlines(), ["https", os.devnull])
+        env = (self.git / "env-keys").read_text().splitlines()
+        self.assertFalse(set(env) & {"GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SOME_TOKEN"})

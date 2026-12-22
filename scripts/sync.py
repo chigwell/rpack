@@ -1,15 +1,21 @@
-"""Refresh the vendored CLI and package READMEs from their canonical sources."""
-from pathlib import Path
+"""Prepare the npm source bundle and synchronize package documentation."""
 import json
+from pathlib import Path
 import shutil
 import tomllib
 
 root = Path(__file__).resolve().parents[1]
-source = root / "src/rattle_pack/cli.py"
-version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+cargo = root / "cargo"
+version = tomllib.loads((cargo / "Cargo.toml").read_text())["package"]["version"]
 assert json.loads((root / "npm/package.json").read_text())["version"] == version
-assert tomllib.loads((root / "cargo/Cargo.toml").read_text())["package"]["version"] == version
-assert f'VERSION = "{version}"' in source.read_text()
-for folder, filename in [("npm", "bin/rpack.py"), ("cargo", "src/rpack.py")]:
-    shutil.copyfile(source, root / folder / filename)
-    shutil.copyfile(root / "README.md", root / folder / "README.md")
+assert tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"] == version
+for folder in (cargo, root / "npm"):
+    for name in ("README.md", "LICENSE"):
+        shutil.copyfile(root / name, folder / name)
+target = root / "npm/cargo"
+(target / "src").mkdir(parents=True, exist_ok=True)
+for file in (target / "src").glob("*.rs"):
+    if not (cargo / "src" / file.name).exists():
+        file.unlink()
+for file in [cargo / name for name in ("Cargo.toml", "Cargo.lock", "README.md", "LICENSE")] + list((cargo / "src").glob("*.rs")):
+    shutil.copyfile(file, target / file.relative_to(cargo))

@@ -1,12 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "rpack"
-version = "0.2.0"
+version = "0.3.0"
 description = "Manage Bazel dependencies for chigwell/rattlex"
-requires-python = ">=3.11"
 readme = "README.md"
 license = {file = "LICENSE"}
 
@@ -15,8 +14,8 @@ Repository = "https://github.com/chigwell/rpack"
 Issues = "https://github.com/chigwell/rpack/issues"
 Toolchain = "https://github.com/chigwell/rattlex"
 
-[project.scripts]
-rpack = "rattle_pack.cli:main"
-
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.maturin]
+bindings = "bin"
+manifest-path = "cargo/Cargo.toml"
+locked = true
+strip = true

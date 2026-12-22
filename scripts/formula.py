@@ -33,14 +33,10 @@ out.write_text(f'''class Rpack < Formula
   version "{version}"
   sha256 "{digest}"
 
-  depends_on "python@3.14"
+  depends_on "rust" => :build
 
   def install
-    libexec.install "src/rattle_pack/cli.py"
-    (bin/"rpack").write <<~EOS
-      #!/bin/sh
-      exec "#{{Formula["python@3.14"].opt_bin}}/python3.14" -I "#{{libexec}}/cli.py" "$@"
-    EOS
+    system "cargo", "install", *std_cargo_args(path: "cargo")
   end
 
   test do
